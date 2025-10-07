@@ -1,0 +1,103 @@
+name: Auto Deploy to Ubuntu Server
+
+on:
+  push:
+    branches:
+      - main
+      - staging_server  # Trigger on pushes to these branches
+
+jobs:
+  deploy_staging:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/staging_server'  # Runs only for staging_server branch
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+
+    - name: Set up SSH
+      uses: webfactory/ssh-agent@v0.5.3
+      with:
+        ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+    - name: Deploy to Staging Server
+      run: |
+        ssh -o StrictHostKeyChecking=no azureuser@stage.xtendedspace.com << 'EOF'
+          echo "🔗 SSH connection successful for STAGING"
+
+          cd ./xtended_next_fe
+          git pull origin staging_server
+
+          /home/azureuser/.nvm/versions/node/v18.20.4/bin/npm install
+          echo "✅ npm install completed"
+
+          /home/azureuser/.nvm/versions/node/v18.20.4/bin/npm run build
+          echo "✅ Build completed"
+
+          /home/azureuser/.nvm/versions/node/v18.20.4/bin/pm2 restart 0
+          echo "✅ Staging deployment successful!"
+        EOF
+
+  deploy_production:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'  # Runs only for main branch
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+
+    - name: Install SSH dependencies
+      run: sudo apt-get install -y sshpass  # Install sshpass for password authentication
+
+    - name: Deploy to Production Server
+      run: |
+        sshpass -p '${{ secrets.SSH_PASSWORD }}' ssh -o StrictHostKeyChecking=no xtendedspace@13.93.159.180 << 'EOF'
+          set -e  # Exit on error
+          
+          echo "🔗 SSH connection successful for PRODUCTION"
+
+          APP_DIR="/home/xtendedspace/xtended_next_fe"
+          OLD_DIR="${APP_DIR}_old"
+          PM2_NAME="myzipfolder2"
+
+          cd $APP_DIR
+          
+          # Backup current production version (EXCLUDE .git to avoid permission issues)
+          rsync -a --exclude='.git' $APP_DIR/ $OLD_DIR/
+          echo "✅ Backup completed"
+
+          # Fetch the latest code
+          git pull origin main
+
+          # Install dependencies
+          /usr/bin/npm install --omit=dev
+          /usr/bin/npm install cross-env --save-dev
+          echo "✅ npm install completed"
+
+
+          /usr/bin/npm run build
+          echo "✅ Build completed"
+
+          # Swap the new build with the existing one
+        
+
+          # Restart PM2 process
+          echo "🔄 Restarting PM2 process: $PM2_NAME"
+            /usr/bin/pm2 reload $PM2_NAME ||   /usr/bin/pm2 start npm --name "$PM2_NAME" -- run start
+
+          echo "✅ Production deployment successful!"
+        EOF
+
+    - name: Verify Deployment
+      run: |
+        sshpass -p '${{ secrets.SSH_PASSWORD }}' ssh -o StrictHostKeyChecking=no xtendedspace@13.93.159.180 << 'EOF'
+          if ! curl -s --head --fail http://localhost:3000 > /dev/null; then
+            echo "❌ Deployment failed! Rolling back..."
+            mv /home/xtendedspace/xtended_next_fe_old /home/xtendedspace/xtended_next_fe
+            /usr/bin/pm2 reload myzipfolder2
+            exit 1
+          else
+            echo "✅ Deployment verified successfully!"
+            rm -rf /home/xtendedspace/xtended_next_fe_old  # Remove old backup
+          fi
+        EOF
